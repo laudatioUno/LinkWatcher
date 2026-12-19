@@ -8,7 +8,7 @@ use PDO;
 
 final class Database
 {
-    private const SCHEMA_VERSION = 3;
+    private const SCHEMA_VERSION = 4;
 
     public static function open(string $path): PDO
     {
@@ -152,6 +152,26 @@ final class Database
                   AND link_url LIKE '%#doc-%'
                   AND source_id IN (SELECT id FROM sources WHERE format = 'faq_page')
                 SQL);
+        }
+        if ($version < 4) {
+            // v1.2: user accounts with roles (admin / user), and who started a run or ignored a URL
+            $pdo->exec(<<<'SQL'
+                CREATE TABLE users (
+                    id                  INTEGER PRIMARY KEY,
+                    username            TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    display_name        TEXT,
+                    password_hash       TEXT NOT NULL,
+                    role                TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+                    active              INTEGER NOT NULL DEFAULT 1,
+                    created_at          TEXT NOT NULL,
+                    created_by          TEXT,
+                    last_login_at       TEXT,
+                    password_changed_at TEXT
+                )
+                SQL);
+            $pdo->exec('ALTER TABLE runs ADD COLUMN started_by TEXT');
+            $pdo->exec('ALTER TABLE urls ADD COLUMN ignored_by TEXT');
+            $pdo->exec('ALTER TABLE urls ADD COLUMN ignored_at TEXT');
         }
         $stmt = $pdo->prepare("INSERT OR REPLACE INTO meta (k, v) VALUES ('schema_version', ?)");
         $stmt->execute([(string) self::SCHEMA_VERSION]);

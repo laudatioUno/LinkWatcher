@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LinkWatcher\Web;
 
 use LinkWatcher\AlreadyRunningException;
+use LinkWatcher\Auth;
 use LinkWatcher\Config;
 use LinkWatcher\Database;
 use LinkWatcher\Mail\Mailer;
@@ -17,8 +18,37 @@ final class App
     private const MAX_LOGIN_FAILS = 5;
     private const LOCKOUT_SECONDS = 900;
 
+    /** Pages and the permission they need (see Auth::PERMISSIONS). */
+    private const PAGE_PERMISSIONS = [
+        'dashboard' => 'view',
+        'matrix' => 'view',
+        'keys' => 'view',
+        'url' => 'view',
+        'runs' => 'view',
+        'run' => 'view',
+        'account' => 'view',
+        'settings' => 'settings',
+        'users' => 'users',
+        'user' => 'users',
+    ];
+
+    /** POST actions and the permission they need. */
+    private const ACTION_PERMISSIONS = [
+        'run' => 'run',
+        'recheck' => 'recheck',
+        'ignore' => 'ignore',
+        'unignore' => 'ignore',
+        'test_mail' => 'settings',
+        'user_create' => 'users',
+        'user_update' => 'users',
+        'user_password' => 'users',
+        'user_delete' => 'users',
+        'account_password' => 'view',
+    ];
+
     private Config $config;
     private PDO $pdo;
+    private Auth $auth;
 
     public function handle(): void
     {
@@ -34,19 +64,33 @@ final class App
         }
 
         $this->startSession();
+        $this->auth = new Auth($this->config, $this->pdo);
         $page = (string) ($_GET['p'] ?? 'dashboard');
 
         if ($page === 'login') {
             $this->login();
             return;
         }
-        if (!$this->isLoggedIn()) {
+        if ($page === 'logout') {
+            $this->logout();
+        }
+        if ($this->auth->current() === null) {
             $this->redirect('?p=login');
         }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->verifyCsrf();
-            $this->action((string) ($_POST['action'] ?? ''));
+            $action = (string) ($_POST['action'] ?? '');
+            if (!$this->auth->can(self::ACTION_PERMISSIONS[$action] ?? '__none')) {
+                $this->forbidden();
+                return;
+            }
+            $this->action($action);
+            return;
+        }
+
+        if (isset(self::PAGE_PERMISSIONS[$page]) && !$this->auth->can(self::PAGE_PERMISSIONS[$page])) {
+            $this->forbidden();
             return;
         }
 
@@ -58,7 +102,9 @@ final class App
             'runs' => $this->runs(),
             'run' => $this->runDetail(),
             'settings' => $this->settings(),
-            'logout' => $this->logout(),
+            'users' => $this->users(),
+            'user' => $this->userDetail(),
+            'account' => $this->account(),
             default => $this->notFound(),
         };
     }
@@ -239,7 +285,7 @@ final class App
     {
         $this->render('runs', [
             'title' => 'Prüfläufe',
-            'runs' => $this->pdo->query('SELECT id, trigger, started_at, finished_at, status, urls_checked, urls_ok, urls_warning, urls_error, source_errors, keys_new, keys_archived, mail_status FROM runs ORDER BY id DESC LIMIT 200')->fetchAll(),
+            'runs' => $this->pdo->query('SELECT id, trigger, started_by, started_at, finished_at, status, urls_checked, urls_ok, urls_warning, urls_error, source_errors, keys_new, keys_archived, mail_status FROM runs ORDER BY id DESC LIMIT 200')->fetchAll(),
             'running' => (new Runner($this->config, $this->pdo))->isRunning(),
         ]);
     }
@@ -283,13 +329,51 @@ final class App
         ]);
     }
 
+    private function users(): void
+    {
+        $this->render('users', [
+            'title' => 'Benutzer',
+            'users' => $this->auth->all(),
+            'roles' => Auth::ROLES,
+            'minLength' => Auth::MIN_PASSWORD_LENGTH,
+            'form' => $_SESSION['form'] ?? [],
+        ]);
+        unset($_SESSION['form']);
+    }
+
+    private function userDetail(): void
+    {
+        $user = $this->auth->find((int) ($_GET['id'] ?? 0));
+        if ($user === null) {
+            $this->notFound();
+            return;
+        }
+        $this->render('user', [
+            'title' => 'Benutzer ' . $user['username'],
+            'user' => $user,
+            'roles' => Auth::ROLES,
+            'minLength' => Auth::MIN_PASSWORD_LENGTH,
+            'isSelf' => $this->auth->current()['id'] === $user['id'],
+        ]);
+    }
+
+    private function account(): void
+    {
+        $this->render('account', [
+            'title' => 'Mein Konto',
+            'roles' => Auth::ROLES,
+            'minLength' => Auth::MIN_PASSWORD_LENGTH,
+        ]);
+    }
+
     // ---------------------------------------------------------------- actions
 
     private function action(string $action): void
     {
         switch ($action) {
             case 'run':
-                $this->startRun(!empty($_POST['send_mail']));
+                // Users may start a check; only admins may let it send the summary mail.
+                $this->startRun(!empty($_POST['send_mail']) && $this->auth->can('run_mail'));
                 return;
 
             case 'recheck':
@@ -307,8 +391,13 @@ final class App
                 $id = (int) ($_POST['id'] ?? 0);
                 $ignore = $action === 'ignore';
                 $reason = trim((string) ($_POST['reason'] ?? ''));
-                $this->pdo->prepare('UPDATE urls SET ignored = ?, ignore_reason = ? WHERE id = ?')
-                    ->execute([$ignore ? 1 : 0, $ignore ? ($reason !== '' ? mb_substr($reason, 0, 300) : null) : null, $id]);
+                $this->pdo->prepare('UPDATE urls SET ignored = ?, ignore_reason = ?, ignored_by = ?, ignored_at = ? WHERE id = ?')->execute([
+                    $ignore ? 1 : 0,
+                    $ignore ? ($reason !== '' ? mb_substr($reason, 0, 300) : null) : null,
+                    $ignore ? $this->auth->current()['username'] : null,
+                    $ignore ? Util::now() : null,
+                    $id,
+                ]);
                 $this->flash('success', $ignore ? 'URL wird nicht mehr geprüft.' : 'URL wird wieder überwacht.');
                 $this->redirect('?p=url&id=' . $id);
 
@@ -321,6 +410,64 @@ final class App
                     $this->flash('error', 'Testmail fehlgeschlagen: ' . $e->getMessage());
                 }
                 $this->redirect('?p=settings');
+
+            case 'user_create':
+                $form = ['username' => (string) ($_POST['username'] ?? ''), 'display_name' => (string) ($_POST['display_name'] ?? ''), 'role' => (string) ($_POST['role'] ?? 'user')];
+                try {
+                    if ((string) ($_POST['password'] ?? '') !== (string) ($_POST['password_repeat'] ?? '')) {
+                        throw new \InvalidArgumentException('Die beiden Passwörter stimmen nicht überein.');
+                    }
+                    $this->auth->create($form['username'], $form['display_name'], $form['role'], (string) ($_POST['password'] ?? ''), $this->auth->current()['username']);
+                    $this->flash('success', "Konto „{$form['username']}“ angelegt.");
+                } catch (\InvalidArgumentException $e) {
+                    $_SESSION['form'] = $form;
+                    $this->flash('error', $e->getMessage());
+                }
+                $this->redirect('?p=users');
+
+            case 'user_update':
+                $id = (int) ($_POST['id'] ?? 0);
+                try {
+                    $this->auth->update($id, (string) ($_POST['display_name'] ?? ''), (string) ($_POST['role'] ?? ''), !empty($_POST['active']));
+                    $this->flash('success', 'Änderungen gespeichert.');
+                } catch (\InvalidArgumentException $e) {
+                    $this->flash('error', $e->getMessage());
+                }
+                $this->redirect('?p=user&id=' . $id);
+
+            case 'user_password':
+                $id = (int) ($_POST['id'] ?? 0);
+                try {
+                    if ((string) ($_POST['password'] ?? '') !== (string) ($_POST['password_repeat'] ?? '')) {
+                        throw new \InvalidArgumentException('Die beiden Passwörter stimmen nicht überein.');
+                    }
+                    $this->auth->setPassword($id, (string) ($_POST['password'] ?? ''));
+                    $this->flash('success', 'Passwort gesetzt. Bestehende Anmeldungen dieses Kontos wurden beendet.');
+                } catch (\InvalidArgumentException $e) {
+                    $this->flash('error', $e->getMessage());
+                }
+                $this->redirect('?p=user&id=' . $id);
+
+            case 'user_delete':
+                $id = (int) ($_POST['id'] ?? 0);
+                try {
+                    $user = $this->auth->find($id);
+                    $this->auth->delete($id);
+                    $this->flash('success', 'Konto „' . ($user['username'] ?? '') . '“ gelöscht.');
+                    $this->redirect('?p=users');
+                } catch (\InvalidArgumentException $e) {
+                    $this->flash('error', $e->getMessage());
+                    $this->redirect('?p=user&id=' . $id);
+                }
+
+            case 'account_password':
+                try {
+                    $this->auth->changeOwnPassword((string) ($_POST['current'] ?? ''), (string) ($_POST['password'] ?? ''), (string) ($_POST['password_repeat'] ?? ''));
+                    $this->flash('success', 'Passwort geändert. Andere Anmeldungen mit diesem Konto wurden beendet.');
+                } catch (\InvalidArgumentException $e) {
+                    $this->flash('error', $e->getMessage());
+                }
+                $this->redirect('?p=account');
 
             default:
                 $this->redirect('?p=dashboard');
@@ -336,7 +483,7 @@ final class App
     {
         $runner = new Runner($this->config, $this->pdo);
         try {
-            $runId = $runner->begin('manual');
+            $runId = $runner->begin('manual', $this->auth->current()['username']);
         } catch (AlreadyRunningException $e) {
             $this->flash('error', $e->getMessage());
             $this->redirect('?p=runs');
@@ -367,38 +514,73 @@ final class App
 
     private function login(): void
     {
-        if ($this->isLoggedIn()) {
+        if ($this->auth->current() !== null) {
             $this->redirect('?p=dashboard');
         }
         $error = null;
-        $hash = (string) $this->config->get('admin.password_hash');
+        $setup = $this->auth->needsSetup();
 
-        if ($hash === '') {
-            $error = 'Es ist noch kein Passwort gesetzt. Erzeuge einen Hash mit „php bin/hash-password.php“ und trage ihn in config.php unter admin.password_hash ein.';
-        } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $this->verifyCsrf();
             $ipKey = 'login_fail:' . hash('sha256', (string) ($_SERVER['REMOTE_ADDR'] ?? ''));
             $fails = $this->loginFails($ipKey);
 
             if ($fails['count'] >= self::MAX_LOGIN_FAILS && time() - $fails['since'] < self::LOCKOUT_SECONDS) {
                 $error = 'Zu viele Fehlversuche. Bitte in ' . (int) ceil((self::LOCKOUT_SECONDS - (time() - $fails['since'])) / 60) . ' Minuten erneut versuchen.';
-            } elseif (hash_equals((string) $this->config->get('admin.username'), (string) ($_POST['username'] ?? ''))
-                && password_verify((string) ($_POST['password'] ?? ''), $hash)) {
+            } elseif ($setup) {
+                $error = $this->firstAdminSetup($ipKey, $fails);
+            } elseif ($user = $this->auth->attempt((string) ($_POST['username'] ?? ''), (string) ($_POST['password'] ?? ''))) {
                 $this->pdo->prepare('DELETE FROM meta WHERE k = ?')->execute([$ipKey]);
-                session_regenerate_id(true);
-                $_SESSION['user'] = $this->config->get('admin.username');
+                $this->auth->login($user);
                 $this->redirect('?p=dashboard');
             } else {
-                usleep(random_int(300000, 700000));
-                $fails = ($fails['count'] >= self::MAX_LOGIN_FAILS || time() - $fails['since'] > self::LOCKOUT_SECONDS)
-                    ? ['count' => 1, 'since' => time()]
-                    : ['count' => $fails['count'] + 1, 'since' => $fails['since']];
-                $this->pdo->prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)')->execute([$ipKey, json_encode($fails)]);
+                $this->loginFailed($ipKey, $fails);
                 $error = 'Benutzername oder Passwort ist falsch.';
             }
         }
 
-        $this->render('login', ['title' => 'Anmelden', 'error' => $error], false);
+        $this->render('login', [
+            'title' => $setup ? 'Ersten Admin anlegen' : 'Anmelden',
+            'error' => $error,
+            'setup' => $setup,
+            'setupEnabled' => $this->auth->setupEnabled(),
+            'minLength' => Auth::MIN_PASSWORD_LENGTH,
+        ], false);
+    }
+
+    /**
+     * No admin exists yet (no hash in config.php, no admin account): the first admin is created in the
+     * browser. The setup key from config.php proves access to the server – no command line needed.
+     */
+    private function firstAdminSetup(string $ipKey, array $fails): ?string
+    {
+        if (!$this->auth->setupKeyValid((string) ($_POST['setup_key'] ?? ''))) {
+            $this->loginFailed($ipKey, $fails);
+            return 'Der Setup-Schlüssel ist falsch.';
+        }
+        if ((string) ($_POST['password'] ?? '') !== (string) ($_POST['password_repeat'] ?? '')) {
+            return 'Die beiden Passwörter stimmen nicht überein.';
+        }
+        try {
+            $username = (string) ($_POST['username'] ?? '');
+            $this->auth->create($username, null, 'admin', (string) ($_POST['password'] ?? ''), 'setup');
+        } catch (\InvalidArgumentException $e) {
+            return $e->getMessage();
+        }
+        $this->pdo->prepare('DELETE FROM meta WHERE k = ?')->execute([$ipKey]);
+        $user = $this->auth->attempt($username, (string) $_POST['password']);
+        $this->auth->login($user);
+        $this->flash('success', 'Admin-Konto angelegt. Du kannst admin.setup_key in config.php jetzt wieder entfernen.');
+        $this->redirect('?p=users');
+    }
+
+    private function loginFailed(string $ipKey, array $fails): void
+    {
+        usleep(random_int(300000, 700000));
+        $fails = ($fails['count'] >= self::MAX_LOGIN_FAILS || time() - $fails['since'] > self::LOCKOUT_SECONDS)
+            ? ['count' => 1, 'since' => time()]
+            : ['count' => $fails['count'] + 1, 'since' => $fails['since']];
+        $this->pdo->prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)')->execute([$ipKey, json_encode($fails)]);
     }
 
     /** @return array{count:int,since:int} */
@@ -410,16 +592,10 @@ final class App
         return is_array($data) ? ['count' => (int) $data['count'], 'since' => (int) $data['since']] : ['count' => 0, 'since' => time()];
     }
 
-    private function logout(): void
+    private function logout(): never
     {
-        $_SESSION = [];
-        session_destroy();
+        $this->auth->logout();
         $this->redirect('?p=login');
-    }
-
-    private function isLoggedIn(): bool
-    {
-        return !empty($_SESSION['user']);
     }
 
     private function startSession(): void
@@ -527,6 +703,9 @@ final class App
         $vars['page'] = (string) ($_GET['p'] ?? 'dashboard');
         $vars['flash'] = $_SESSION['flash'] ?? null;
         unset($_SESSION['flash']);
+        $vars['me'] = isset($this->auth) ? $this->auth->current() : null;
+        $vars['can'] = fn(string $permission): bool => isset($this->auth) && $this->auth->can($permission);
+        $vars['roles'] ??= Auth::ROLES;
         if ($withLayout) {
             $vars['banners'] = $this->banners();
             $vars['running'] = (new Runner($this->config, $this->pdo))->isRunning();
@@ -553,6 +732,12 @@ final class App
     {
         header('Location: ' . $to, true, 303);
         exit;
+    }
+
+    private function forbidden(): void
+    {
+        http_response_code(403);
+        $this->render('error', ['title' => 'Keine Berechtigung', 'message' => 'Diese Funktion ist Admins vorbehalten.']);
     }
 
     private function notFound(): void

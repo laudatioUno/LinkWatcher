@@ -46,12 +46,19 @@ $timeline = array_reverse(array_slice($history, 0, 60));
         <h2>Überwachung</h2>
         <?php if ($url['ignored']): ?>
             <p>Diese URL wird <strong>nicht geprüft</strong><?= $url['ignore_reason'] ? ': ' . h($url['ignore_reason']) : '.' ?></p>
+            <?php if (!empty($url['ignored_by'])): ?>
+                <p class="muted small">Ausgenommen von <?= h($url['ignored_by']) ?> am <?= h(Util::fmt($url['ignored_at'])) ?></p>
+            <?php endif; ?>
+            <?php if ($can('ignore')): ?>
             <form method="post">
                 <input type="hidden" name="_csrf" value="<?= h($csrf) ?>">
                 <input type="hidden" name="action" value="unignore">
                 <input type="hidden" name="id" value="<?= (int) $url['id'] ?>">
                 <button class="btn" type="submit">Wieder überwachen</button>
             </form>
+            <?php endif; ?>
+        <?php elseif (!$can('ignore')): ?>
+            <p class="muted">Diese URL wird jede Nacht geprüft. Ausnahmen festlegen können nur Admins.</p>
         <?php else: ?>
             <p class="muted">Bekannte Ausnahme (z.B. Bot-Schutz, Login-Seite)? Dann von der Prüfung ausnehmen – sie löst dann keinen Alarm mehr aus.</p>
             <form method="post" class="stack">

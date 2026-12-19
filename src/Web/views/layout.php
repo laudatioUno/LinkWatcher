@@ -1,13 +1,19 @@
 <?php
-/** @var string $content @var string $title @var string $page @var array $banners @var bool $running @var string $csrf */
+/** @var string $content @var string $title @var string $page @var array $banners @var bool $running @var string $csrf @var ?array $me @var callable $can @var array $roles */
 $nav = [
-    'dashboard' => 'Übersicht',
-    'matrix' => 'Matrix',
-    'keys' => 'Textkeys & FAQ',
-    'runs' => 'Prüfläufe',
-    'settings' => 'Einstellungen',
+    'dashboard' => ['Übersicht', 'view'],
+    'matrix' => ['Matrix', 'view'],
+    'keys' => ['Textkeys & FAQ', 'view'],
+    'runs' => ['Prüfläufe', 'view'],
+    'settings' => ['Einstellungen', 'settings'],
+    'users' => ['Benutzer', 'users'],
 ];
-$active = $page === 'url' ? 'dashboard' : ($page === 'run' ? 'runs' : $page);
+$active = match ($page) {
+    'url' => 'dashboard',
+    'run' => 'runs',
+    'user' => 'users',
+    default => $page,
+};
 ?><!doctype html>
 <html lang="de">
 <head>
@@ -27,22 +33,32 @@ $active = $page === 'url' ? 'dashboard' : ($page === 'run' ? 'runs' : $page);
             <span><?= h($appName) ?></span>
         </a>
         <nav class="nav">
-            <?php foreach ($nav as $key => $label): ?>
-                <a href="?p=<?= $key ?>" class="<?= $active === $key ? 'is-active' : '' ?>"><?= h($label) ?></a>
+            <?php foreach ($nav as $key => [$label, $permission]): ?>
+                <?php if ($can($permission)): ?>
+                    <a href="?p=<?= $key ?>" class="<?= $active === $key ? 'is-active' : '' ?>"><?= h($label) ?></a>
+                <?php endif; ?>
             <?php endforeach; ?>
         </nav>
         <div class="topbar-actions">
             <?php if ($running): ?>
                 <a class="btn btn-ghost" href="?p=runs"><span class="spinner"></span> Prüfung läuft …</a>
-            <?php else: ?>
+            <?php elseif ($can('run')): ?>
                 <form method="post" class="run-form" data-confirm-busy>
                     <input type="hidden" name="_csrf" value="<?= h($csrf) ?>">
                     <input type="hidden" name="action" value="run">
-                    <label class="check" title="Bei Problemen eine Zusammenfassung per Mail senden">
-                        <input type="checkbox" name="send_mail" value="1"> Mail
-                    </label>
+                    <?php if ($can('run_mail')): ?>
+                        <label class="check" title="Bei Problemen eine Zusammenfassung per Mail senden">
+                            <input type="checkbox" name="send_mail" value="1"> Mail
+                        </label>
+                    <?php endif; ?>
                     <button class="btn btn-primary" type="submit">Jetzt prüfen</button>
                 </form>
+            <?php endif; ?>
+            <?php if ($me): ?>
+                <a class="account-link <?= $page === 'account' ? 'is-active' : '' ?>" href="?p=account" title="Mein Konto">
+                    <span class="account-name"><?= h($me['display_name'] ?: $me['username']) ?></span>
+                    <span class="role role-<?= h($me['role']) ?>"><?= h($roles[$me['role']] ?? $me['role']) ?></span>
+                </a>
             <?php endif; ?>
             <a class="logout" href="?p=logout" title="Abmelden">Abmelden</a>
         </div>

@@ -43,7 +43,7 @@ final class Runner
      * Acquires the lock and creates the run record.
      * @throws AlreadyRunningException
      */
-    public function begin(string $trigger): int
+    public function begin(string $trigger, ?string $startedBy = null): int
     {
         $fh = fopen($this->lockPath(), 'c');
         if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) {
@@ -54,8 +54,8 @@ final class Runner
         // A run still marked "running" without holding the lock has crashed.
         $this->pdo->exec("UPDATE runs SET status = 'aborted', finished_at = COALESCE(finished_at, started_at) WHERE status = 'running'");
 
-        $stmt = $this->pdo->prepare("INSERT INTO runs (trigger, started_at, status, log) VALUES (?, ?, 'running', '')");
-        $stmt->execute([$trigger, Util::now()]);
+        $stmt = $this->pdo->prepare("INSERT INTO runs (trigger, started_at, status, log, started_by) VALUES (?, ?, 'running', '', ?)");
+        $stmt->execute([$trigger, Util::now(), $startedBy]);
         $this->runId = (int) $this->pdo->lastInsertId();
         return $this->runId;
     }
