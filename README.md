@@ -28,6 +28,8 @@ chmod 600 config/config.php          # contains the SMTP password
 php bin/hash-password.php            # → paste the hash into config.php (admin.password_hash)
 ```
 
+No shell on the server? Leave `admin.password_hash` empty, set `admin.setup_key` (at least 16 random characters) and open the dashboard: it asks for the key and lets you create the first admin in the browser (see [Users and roles](#users-and-roles)).
+
 1. Edit `config/config.php`: sources, mail settings, `app.base_url`.
 2. Point the **document root** of the (sub)domain to the `public/` folder. Everything else (`config/`, `data/`, `src/`, `bin/`) must not be reachable from the web. The folders contain `.htaccess` files with `Require all denied` as a second line of defence for Apache.
 3. The web server user needs write access to `data/` (SQLite database and lock file).
@@ -147,15 +149,34 @@ Two checker options help with the website links:
 - `checker.redirect_ok_hosts` – redirects on these hosts are expected and not reported (e.g. the CMS short links `backend.swiyu.admin.ch/141`, `youtu.be`, `sid.admin.ch`). The redirect target still has to answer.
 - `checker.anchor_check_hosts` – for links with `#anchor` on these hosts (e.g. `swiyu.admin.ch/de/hilfe-e-id#doc-…`) the page is loaded and the anchor must exist; otherwise the link is reported as warning, because the page itself still answers 200 when the referenced question was removed.
 
+## Users and roles
+
+| | Admin | Benutzer (user) |
+|---|:---:|:---:|
+| Overview, matrix, text keys & FAQ, URL details, runs and logs | ✓ | ✓ |
+| Re-check a single URL, start a check ("Jetzt prüfen") | ✓ | ✓ |
+| Start a check **with** summary mail | ✓ | |
+| Exclude a URL from checking / include it again | ✓ | |
+| Settings page, test mail | ✓ | |
+| Manage accounts ("Benutzer") | ✓ | |
+
+- **Main admin:** the account from `config.php` (`admin.username` / `admin.password_hash`) is always an admin and cannot be changed or locked out in the GUI – it is the way back in. Existing installations keep working with it unchanged.
+- **Further accounts** are created by admins under *Benutzer*: username, optional name, role and a start password (min. 10 characters). Accounts can be locked (*nicht aktiv*), get a new password or be deleted. Everyone with a database account can change their own password under *Mein Konto*.
+- **First admin without shell:** if there is neither a `password_hash` in `config.php` nor an admin account, the login page shows *Ersten Admin anlegen* – but only when `admin.setup_key` (≥ 16 characters) is set; the key must be entered there. Remove the key from `config.php` afterwards.
+- Changes take effect immediately: a locked or deleted account, a changed role or a new password ends existing sessions of that account. Nobody can change their own role, lock or delete themselves, and the last admin cannot be removed.
+- Manual runs and excluded URLs record who did it (shown in *Prüfläufe* and on the URL page).
+
+The permissions per role are defined in one place (`Auth::PERMISSIONS` in `src/Auth.php`).
+
 ## Security
 
 - The SMTP password lives in `config/config.php` outside the web root (`chmod 600`, ignored by git). Alternatively set it via the environment variable `LINKWATCHER_SMTP_PASSWORD`.
-- Dashboard login with a password hash, session cookies (`HttpOnly`, `SameSite`, `Secure` on HTTPS), CSRF tokens on every form, login throttling (5 attempts / 15 min), strict Content-Security-Policy.
+- Accounts with roles (see above), passwords stored as hashes (`password_hash`), session cookies (`HttpOnly`, `SameSite`, `Secure` on HTTPS), CSRF tokens on every form, login throttling (5 attempts / 15 min), strict Content-Security-Policy.
 - Check history and runs older than `history_days` (default 90) are deleted automatically.
 
 ## Manual run from the dashboard
 
-"Jetzt prüfen" starts a run immediately and redirects to the live log. With PHP-FPM or LiteSpeed the response is returned at once and the check continues in the background; with other setups the browser waits until the run is done (usually well under a minute). Tick "Mail" to also send the summary mail for a manual run. A lock file prevents overlapping runs (cron and manual).
+"Jetzt prüfen" starts a run immediately and redirects to the live log. With PHP-FPM or LiteSpeed the response is returned at once and the check continues in the background; with other setups the browser waits until the run is done (usually well under a minute). Admins can tick "Mail" to also send the summary mail for a manual run. A lock file prevents overlapping runs (cron and manual).
 
 ## Project structure
 

@@ -126,10 +126,19 @@ return [
         ],
     ],
 
-    // Dashboard login. Create the hash with:  php bin/hash-password.php
+    /*
+     * Main admin (always an admin, cannot be changed in the GUI – your way back in).
+     * Create the hash with:  php bin/hash-password.php   (or any PHP: password_hash('…', PASSWORD_DEFAULT))
+     * Further admins and users are managed in the dashboard under "Benutzer".
+     *
+     * No command line on your hoster? Leave password_hash empty and set a setup_key instead (at least
+     * 16 random characters): the login page then lets you create the first admin in the browser.
+     * Remove the setup_key again afterwards.
+     */
     'admin' => [
         'username' => 'admin',
         'password_hash' => '',
+        // 'setup_key' => '',
     ],
 
     // How long check history and runs are kept.

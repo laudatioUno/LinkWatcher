@@ -20,7 +20,7 @@ $mailMap = ['sent' => 'Zusammenfassung versendet', 'skipped' => 'nicht nötig (k
         <h1>Prüflauf #<?= (int) $run['id'] ?></h1>
     </div>
     <p class="muted">
-        <?= $run['trigger'] === 'cron' ? 'Nächtlicher Lauf' : 'Manuell gestartet' ?> am <?= h(Util::fmt($run['started_at'], 'd.m.Y \u\m H:i:s')) ?>
+        <?= $run['trigger'] === 'cron' ? 'Nächtlicher Lauf' : 'Manuell gestartet' . (!empty($run['started_by']) ? ' von ' . h($run['started_by']) : '') ?> am <?= h(Util::fmt($run['started_at'], 'd.m.Y \u\m H:i:s')) ?>
         <?php if ($run['finished_at']): ?> · Dauer <?= max(0, strtotime($run['finished_at'] . ' UTC') - strtotime($run['started_at'] . ' UTC')) ?> s<?php endif; ?>
         <?php if ($run['mail_status']): ?> · Mail: <?= h($mailMap[$run['mail_status']] ?? $run['mail_status']) ?><?php endif; ?>
     </p>

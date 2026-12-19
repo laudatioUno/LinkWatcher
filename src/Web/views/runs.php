@@ -36,7 +36,7 @@ $mailMap = ['sent' => 'gesendet', 'skipped' => '–', 'disabled' => 'aus', 'fail
                     <tr>
                         <td><a href="?p=run&amp;id=<?= (int) $r['id'] ?>"><?= (int) $r['id'] ?></a></td>
                         <td class="nowrap"><a href="?p=run&amp;id=<?= (int) $r['id'] ?>"><?= h(Util::fmt($r['started_at'])) ?></a></td>
-                        <td><?= $r['trigger'] === 'cron' ? 'Cron' : ($r['trigger'] === 'manual' ? 'Manuell' : h($r['trigger'])) ?></td>
+                        <td><?= $r['trigger'] === 'cron' ? 'Cron' : ($r['trigger'] === 'manual' ? 'Manuell' : h($r['trigger'])) ?><?php if (!empty($r['started_by'])): ?><div class="muted small"><?= h($r['started_by']) ?></div><?php endif; ?></td>
                         <td><span class="pill pill-<?= $cls ?>"><?= h($label) ?></span></td>
                         <td class="right"><?= h($r['urls_checked'] ?? '–') ?></td>
                         <td class="right"><?= h($r['urls_ok'] ?? '–') ?></td>
